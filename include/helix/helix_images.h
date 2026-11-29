@@ -30,7 +30,7 @@ typedef struct {
 #pragma pack(pop)
 
 uint16_t* load_bmp_image(const char *file_path, unsigned *out_width, unsigned *out_height, unsigned *out_pitch);
-bool save_bmp_image(const char *file_path, const void *framebuffer, unsigned width, unsigned height, bool rgb32);
+bool save_bmp_image(const char *file_path, const void *framebuffer, unsigned width, unsigned height, size_t pitch, bool rgb32);
 bool load_rgb565_image(const char* file_path, uint16_t* framebuffer, int width, int height);
 
 #endif //__HELIX_IMAGES_H

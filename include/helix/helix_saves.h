@@ -1,18 +1,23 @@
 #ifndef __HELIX_SAVES_H
 #define __HELIX_SAVES_H
 
+#define HX_SAVE_PATH_SIZE ((MAXPATH) / 8)
+#define HX_CORE_NAME_SIZE ((MAXPATH) / 8)
+#define HX_PATH_WRAPPER_OVERHEAD (sizeof("/[][][000].hxstate") - 1 + 1)
+#define HX_ROM_NAME_SIZE  (MAXPATH - (HX_SAVE_PATH_SIZE) - (HX_CORE_NAME_SIZE) - (HX_PATH_WRAPPER_OVERHEAD))
+
 typedef struct {
-    char save_folder[MAXPATH];
-    char savestate_folder[MAXPATH];
-    char core_name[MAXPATH];
-    char rom_name[MAXPATH];
-    int slot;
+    char save_folder[HX_SAVE_PATH_SIZE];
+    char savestate_folder[HX_SAVE_PATH_SIZE];
+    char core_name[HX_CORE_NAME_SIZE];
+    char rom_name[HX_ROM_NAME_SIZE];
+    uint8_t slot;
 } SaveInfo;
 
 typedef struct {
     uint16_t emu_fb;
-    uint32_t fb_width;
-    uint32_t fb_height;
+    uint16_t fb_width;
+    uint16_t fb_height;
     size_t fb_size;
 } ImageInfo;
 

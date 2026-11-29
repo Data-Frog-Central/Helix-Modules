@@ -88,34 +88,61 @@ uint16_t* load_bmp_image(const char *file_path, unsigned *out_width, unsigned *o
 }
 
 // Takes raw RGB565 or RGB32 and turns it into uncompressed 24-bit bmp
-bool save_bmp_image(const char *file_path, const void *framebuffer, unsigned width, unsigned height, bool rgb32) {
-    // Calculate row padding to a multiple of 4 bytes
-    unsigned row_stride = width * 3;
-    unsigned row_padding = (4 - (row_stride % 4)) % 4;
-    unsigned padded_row_size = row_stride + row_padding;
-    unsigned image_data_size = padded_row_size * height;
+uint8_t *create_bmp_buffer(const void *framebuffer, unsigned width, unsigned height, size_t pitch, bool rgb32, size_t *out_size) {
+    if (!framebuffer || !out_size || width == 0 || height == 0) return NULL;
+    *out_size = 0;
 
-    unsigned char* img_data = (unsigned char*)malloc(image_data_size);
-    if (!img_data) {
+    size_t row_stride = (size_t)width * 3;
+    size_t row_padding = (4 - (row_stride % 4)) % 4;
+    size_t padded_row_size = row_stride + row_padding;
+
+    size_t image_data_size = padded_row_size * (size_t)height;
+    size_t header_bytes = sizeof(BMPFileHeader) + sizeof(BMPInfoHeader);
+
+    size_t total_size = header_bytes + image_data_size;
+    uint8_t *bmp_buf = (uint8_t *)malloc(total_size);
+    if (!bmp_buf) {
         frontend_log_cb(RETRO_LOG_ERROR, "HELIX_IMG", "Memory allocation failed.\n");
-        return false;
+        return NULL;
     }
-    memset(img_data, 0, image_data_size);
+    memset(bmp_buf, 0, total_size);
+
+    BMPFileHeader bmp_header = {0};
+    BMPInfoHeader bmp_info_header = {0};
+
+    bmp_header.type = 0x4D42;                       // 'BM' in little-endian
+    bmp_header.offset = (uint32_t)header_bytes;
+    bmp_header.size = (uint32_t)total_size;
+
+    bmp_info_header.size = sizeof(BMPInfoHeader);
+    bmp_info_header.width = (int32_t)width;
+    bmp_info_header.height = -(int32_t)height;      // Negative height = top-down BMP
+    bmp_info_header.planes = 1;
+    bmp_info_header.bits_per_pixel = 24;            // 24 bits per pixel (BGR)
+    bmp_info_header.image_size = (uint32_t)image_data_size;
+
+    memcpy(bmp_buf, &bmp_header, sizeof(BMPFileHeader));
+    memcpy(bmp_buf + sizeof(BMPFileHeader), &bmp_info_header, sizeof(BMPInfoHeader));
+
+    uint8_t *pixels_dst = bmp_buf + header_bytes;
+    const uint8_t *src_base = (const uint8_t *)framebuffer;
 
     for (unsigned y = 0; y < height; y++) {
-        unsigned char *row_dest = img_data + (y * padded_row_size);
+        const uint8_t *src_row = src_base + ((size_t)y * pitch);
+        uint8_t *row_dest = pixels_dst + ((size_t)y * padded_row_size);
 
         for (unsigned x = 0; x < width; x++) {
-            unsigned idx = y * width + x;
             uint8_t r, g, b;
 
             if (rgb32) {
-                uint32_t color = ((const uint32_t*)framebuffer)[idx];
+                uint32_t color;
+                memcpy(&color, src_row + ((size_t)x * sizeof(uint32_t)), sizeof(color));
                 r = (color >> 16) & 0xFF;
                 g = (color >> 8) & 0xFF;
                 b = color & 0xFF;
             } else {
-                uint16_t color = ((const uint16_t*)framebuffer)[idx];
+                uint16_t color;
+                memcpy(&color, src_row + ((size_t)x * sizeof(uint16_t)), sizeof(color));
                 uint8_t r5 = (color >> 11) & 0x1F;
                 uint8_t g6 = (color >> 5) & 0x3F;
                 uint8_t b5 = color & 0x1F;
@@ -131,41 +158,39 @@ bool save_bmp_image(const char *file_path, const void *framebuffer, unsigned wid
         }
     }
 
-    // BMP Header setup
-    BMPFileHeader bmp_header = {0};
-    BMPInfoHeader bmp_info_header = {0};
+    *out_size = total_size;
+    return bmp_buf;
+}
 
-    bmp_header.type = 0x4D42;  // 'BM' in little-endian
-    bmp_header.offset = sizeof(BMPFileHeader) + sizeof(BMPInfoHeader);
-    bmp_header.size = bmp_header.offset + image_data_size;
+bool save_bmp_image(const char *file_path, const void *framebuffer, unsigned width, unsigned height, size_t pitch, bool rgb32) {
+    if (!file_path) return false;
 
-    bmp_info_header.size = sizeof(BMPInfoHeader);
-    bmp_info_header.width = width;
-    bmp_info_header.height = -height;  // Negative height to indicate top-down BMP
-    bmp_info_header.planes = 1;
-    bmp_info_header.bits_per_pixel = 24;  // 24 bits per pixel (RGB)
-    bmp_info_header.image_size = image_data_size;
+    size_t bmp_size = 0;
+    uint8_t *bmp_buf = create_bmp_buffer(framebuffer, width, height, pitch, rgb32, &bmp_size);
+    if (!bmp_buf) return false;
 
-    bool ret;
+    bool ret = false;
     FILE *bmp_file = fopen(file_path, "wb");
-    if (bmp_file) {
-        // Write BMP header and info header
-        fwrite(&bmp_header, sizeof(BMPFileHeader), 1, bmp_file);
-        fwrite(&bmp_info_header, sizeof(BMPInfoHeader), 1, bmp_file);
+    if (!bmp_file) goto fail;
 
-        fwrite(img_data, 1, image_data_size, bmp_file);
-
-        fflush(bmp_file);
-        fsync(fileno(bmp_file));
-        fclose(bmp_file);
-        frontend_log_cb(RETRO_LOG_INFO, "HELIX_IMG" ,"Screenshot saved to %s\n", file_path);
-        ret = true;
-    } else {
-        frontend_log_cb(RETRO_LOG_ERROR, "HELIX_IMG" ,"Failed to save screenshot\n");
-        ret = false;
+    if (fwrite(bmp_buf, 1, bmp_size, bmp_file) != bmp_size) goto fail;
+    if (fflush(bmp_file) != 0) goto fail;
+    fsync(fileno(bmp_file));
+    if (fclose(bmp_file) != 0) {
+        bmp_file = NULL;
+        goto fail;
     }
+    bmp_file = NULL;
+    frontend_log_cb(RETRO_LOG_INFO, "HELIX_IMG", "Screenshot saved to %s\n", file_path);
+    ret = true;
+    goto cleanup;
 
-    free(img_data);
+fail:
+    frontend_log_cb(RETRO_LOG_ERROR, "HELIX_IMG", "Failed to save screenshot\n");
+    goto cleanup;
+cleanup:
+    if (bmp_file) fclose(bmp_file);
+    if (bmp_buf) free(bmp_buf);
     return ret;
 }
 
