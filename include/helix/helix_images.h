@@ -30,6 +30,7 @@ typedef struct {
 #pragma pack(pop)
 
 uint16_t* load_bmp_image(const char *file_path, unsigned *out_width, unsigned *out_height, unsigned *out_pitch);
+uint8_t *create_bmp_buffer(const void *framebuffer, unsigned width, unsigned height, size_t pitch, bool rgb32, size_t *out_size);
 bool save_bmp_image(const char *file_path, const void *framebuffer, unsigned width, unsigned height, size_t pitch, bool rgb32);
 bool load_rgb565_image(const char* file_path, uint16_t* framebuffer, int width, int height);
 

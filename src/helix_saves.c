@@ -7,8 +7,10 @@
 
 #include <zip.h>
 #include <libretro.h>
+#include <gateway.h>
 #include <helix_paths.h>
 #include <helix/helix_saves.h>
+#include <helix/helix_images.h>
 #include <helix/helix_logging.h>
 
 static void hxstate_get_filename(char *dest, size_t dest_size, const SaveInfo *info, const char *ext) {
@@ -53,13 +55,13 @@ static bool load_save_data(const char *filepath, unsigned int id) {
         return false;
 }
 
-void helix_save_srm(SaveInfo saveinfo, bool per_core_srm) {
+void helix_save_srm(SaveInfo *saveinfo, bool per_core_srm) {
     char ram_filepath[MAXPATH];
     size_t ram_size = 0;
     void *ram_data = NULL;
 
     // Save SRM
-    hxsave_get_filename(ram_filepath, sizeof(ram_filepath), &saveinfo, "srm", per_core_srm);
+    hxsave_get_filename(ram_filepath, sizeof(ram_filepath), saveinfo, "srm", per_core_srm);
 	if (get_save_data(&ram_data, &ram_size, RETRO_MEMORY_SAVE_RAM)) {
         FILE *srm_file = fopen(ram_filepath, "wb");
         if (srm_file) {
@@ -70,7 +72,7 @@ void helix_save_srm(SaveInfo saveinfo, bool per_core_srm) {
     }
 
     // Save RTC
-    hxsave_get_filename(ram_filepath, sizeof(ram_filepath), &saveinfo, "rtc", per_core_srm);
+    hxsave_get_filename(ram_filepath, sizeof(ram_filepath), saveinfo, "rtc", per_core_srm);
 	if (get_save_data(&ram_data, &ram_size, RETRO_MEMORY_RTC)) {
         FILE *rtc_file = fopen(ram_filepath, "wb");
         if (rtc_file) {
@@ -81,19 +83,19 @@ void helix_save_srm(SaveInfo saveinfo, bool per_core_srm) {
     }
 }
 
-void helix_load_srm(SaveInfo saveinfo, bool per_core_srm) {
+void helix_load_srm(SaveInfo *saveinfo, bool per_core_srm) {
     char ram_filepath[MAXPATH];
 
     // Load SRM
-    hxsave_get_filename(ram_filepath, sizeof(ram_filepath), &saveinfo, "srm", per_core_srm);
+    hxsave_get_filename(ram_filepath, sizeof(ram_filepath), saveinfo, "srm", per_core_srm);
     load_save_data(ram_filepath, RETRO_MEMORY_SAVE_RAM);
 
 	// Load RTC
-    hxsave_get_filename(ram_filepath, sizeof(ram_filepath), &saveinfo, "rtc", per_core_srm);
+    hxsave_get_filename(ram_filepath, sizeof(ram_filepath), saveinfo, "rtc", per_core_srm);
     load_save_data(ram_filepath, RETRO_MEMORY_RTC);
 }
 
-bool helix_state_save(SaveInfo saveinfo) {
+bool helix_state_save(SaveInfo *saveinfo, FrameInfo *imageinfo) {
     char temp_filename[MAXPATH];
     void *temp_data = NULL;
     size_t temp_size = 0;
@@ -103,7 +105,7 @@ bool helix_state_save(SaveInfo saveinfo) {
     bool ret = false;
 
     char hxstate_filepath[MAXPATH];
-    snprintf(hxstate_filepath, sizeof(hxstate_filepath), "%s/[%s][%s][%03d].hxstate", saveinfo.savestate_folder, saveinfo.core_name, saveinfo.rom_name, saveinfo.slot);
+    snprintf(hxstate_filepath, sizeof(hxstate_filepath), "%s/[%s][%s][%03d].hxstate", saveinfo->savestate_folder, saveinfo->core_name, saveinfo->rom_name, saveinfo->slot);
 
 	temp_size = retro_serialize_size();
     if (temp_size == 0) goto cleanup;
@@ -116,7 +118,7 @@ bool helix_state_save(SaveInfo saveinfo) {
     if (!zip) goto log;
 
     // State file
-    hxstate_get_filename(temp_filename, sizeof(temp_filename), &saveinfo, "state");
+    hxstate_get_filename(temp_filename, sizeof(temp_filename), saveinfo, "state");
     zip_entry_open(zip, temp_filename);
     zip_entry_write(zip, temp_data, temp_size);
     zip_entry_close(zip);
@@ -128,7 +130,7 @@ bool helix_state_save(SaveInfo saveinfo) {
 
     // SRM file
     if (get_save_data(&temp_data, &temp_size, RETRO_MEMORY_SAVE_RAM)) {
-        hxstate_get_filename(temp_filename, sizeof(temp_filename), &saveinfo, "srm");
+        hxstate_get_filename(temp_filename, sizeof(temp_filename), saveinfo, "srm");
         zip_entry_open(zip, temp_filename);
         zip_entry_write(zip, temp_data, temp_size);
         zip_entry_close(zip);
@@ -136,13 +138,24 @@ bool helix_state_save(SaveInfo saveinfo) {
 
     // RTC file
 	if (get_save_data(&temp_data, &temp_size, RETRO_MEMORY_RTC)) {
-        hxstate_get_filename(temp_filename, sizeof(temp_filename), &saveinfo, "rtc");
+        hxstate_get_filename(temp_filename, sizeof(temp_filename), saveinfo, "rtc");
         zip_entry_open(zip, temp_filename);
         zip_entry_write(zip, temp_data, temp_size);
         zip_entry_close(zip);
     }
 
-    // TODO: Add BMP file
+    // BMP file
+    if (imageinfo && imageinfo->frame) {
+        size_t bmp_size = 0;
+        uint8_t *bmp_buf = create_bmp_buffer(imageinfo->frame, imageinfo->width, imageinfo->height, imageinfo->pitch, imageinfo->rgb32, &bmp_size);
+        if (bmp_buf) {
+            hxstate_get_filename(temp_filename, sizeof(temp_filename), saveinfo, "bmp");
+            zip_entry_open(zip, temp_filename);
+            zip_entry_write(zip, bmp_buf, bmp_size);
+            zip_entry_close(zip);
+            free(bmp_buf);
+        }
+    }
 
     ssize_t written = zip_stream_copy(zip, &out_buffer, &out_size);
     if (written < 0) goto log;
@@ -165,7 +178,7 @@ bool helix_state_save(SaveInfo saveinfo) {
         return ret;
 }
 
-bool helix_state_load(SaveInfo saveinfo, bool dont_overwrite_saveram) {
+bool helix_state_load(SaveInfo *saveinfo, bool dont_overwrite_saveram) {
     char temp_filename[MAXPATH];
     void *buf = NULL;
     size_t bufsize = 0;
@@ -177,12 +190,12 @@ bool helix_state_load(SaveInfo saveinfo, bool dont_overwrite_saveram) {
     size_t rtc_size = retro_get_memory_size(RETRO_MEMORY_RTC);
 
     char hxstate_filepath[MAXPATH];
-    snprintf(hxstate_filepath, sizeof(hxstate_filepath), "%s/[%s][%s][%03d].hxstate", saveinfo.savestate_folder, saveinfo.core_name, saveinfo.rom_name, saveinfo.slot);
+    snprintf(hxstate_filepath, sizeof(hxstate_filepath), "%s/[%s][%s][%03d].hxstate", saveinfo->savestate_folder, saveinfo->core_name, saveinfo->rom_name, saveinfo->slot);
 
     struct zip_t *zip = zip_open(hxstate_filepath, 0, 'r');
 	if (!zip) goto cleanup;
 
-    hxstate_get_filename(temp_filename, sizeof(temp_filename), &saveinfo, "state");
+    hxstate_get_filename(temp_filename, sizeof(temp_filename), saveinfo, "state");
     if (zip_entry_open(zip, temp_filename) != 0) goto log;
 
     if (dont_overwrite_saveram) {
